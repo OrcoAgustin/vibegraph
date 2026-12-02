@@ -4,6 +4,9 @@ import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/supabase/server";
 import { upsertItem } from "@/lib/items";
 import { generateRecommendations } from "@/lib/recommend";
+import { tagUntaggedItems } from "@/lib/tags";
+import { importRows } from "@/lib/import-rows";
+import type { ImportRow } from "@/lib/importers";
 import type { SearchResult } from "@/lib/types";
 
 type Status = "gusta" | "pendiente" | "descartado";
@@ -15,6 +18,7 @@ function refresh() {
   revalidatePath("/");
   revalidatePath("/gustos");
   revalidatePath("/pendientes");
+  revalidatePath("/red");
 }
 
 /** Agrega una obra buscada a tus gustos (con puntaje) o a pendientes. */
@@ -99,4 +103,21 @@ export async function requestRecommendations(): Promise<{ error?: string; added?
   const result = await generateRecommendations(supabase, user.id);
   refresh();
   return result;
+}
+
+/** Taggea un lote de obras sin rasgos (modelo chico). Lo llama la pantalla Mi red. */
+export async function ensureTags(): Promise<{ tagged: number; remaining: number; error?: string }> {
+  const { supabase, user } = await requireUser();
+  const res = await tagUntaggedItems(supabase, user.id);
+  if (res.tagged > 0) revalidatePath("/red");
+  return res;
+}
+
+/** Importa un lote de filas de Letterboxd/Goodreads (el navegador manda de a 20). */
+export async function importBatch(rows: ImportRow[]): Promise<{ imported: number; notFound: string[] }> {
+  if (!Array.isArray(rows)) throw new Error("Datos inválidos");
+  const { supabase, user } = await requireUser();
+  const res = await importRows(supabase, user.id, rows);
+  refresh();
+  return res;
 }

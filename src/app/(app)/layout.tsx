@@ -22,6 +22,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <Link href="/" className="hover:text-white">Inicio</Link>
           <Link href="/gustos" className="hover:text-white">Mis gustos</Link>
           <Link href="/pendientes" className="hover:text-white">Pendientes</Link>
+          <Link href="/red" className="hover:text-white">Mi red</Link>
           <form action={logout}>
             <button className="text-neutral-500 hover:text-white" title="Salir">
               @{profile?.username ?? "yo"} · Salir

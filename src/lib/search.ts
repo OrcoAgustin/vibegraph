@@ -14,11 +14,16 @@ const yearOf = (date?: string | null) => {
 };
 
 async function getJson<T>(url: string, init?: RequestInit): Promise<T | null> {
+  const host = new URL(url).host;
   try {
     const res = await fetch(url, { ...init, signal: AbortSignal.timeout(6000) });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      console.error(`[búsqueda] ${host} respondió ${res.status}: ${(await res.text()).slice(0, 200)}`);
+      return null;
+    }
     return (await res.json()) as T;
-  } catch {
+  } catch (e) {
+    console.error(`[búsqueda] no se pudo conectar con ${host}:`, e);
     return null;
   }
 }
@@ -35,10 +40,18 @@ type TmdbResult = {
 };
 
 async function searchTmdb(q: string, kind: "movie" | "tv"): Promise<SearchResult[]> {
-  const key = process.env.TMDB_API_KEY;
-  if (!key) return [];
-  const url = `https://api.themoviedb.org/3/search/${kind}?api_key=${key}&language=es-AR&query=${encodeURIComponent(q)}`;
-  const data = await getJson<{ results: TmdbResult[] }>(url);
+  const key = process.env.TMDB_API_KEY?.trim();
+  if (!key) {
+    console.error("[búsqueda] Falta TMDB_API_KEY en .env.local (y reiniciá npm run dev)");
+    return [];
+  }
+  // Acepta la "API Key" corta (v3) o el "API Read Access Token" largo (empieza con eyJ).
+  const isToken = key.startsWith("eyJ");
+  const base = `https://api.themoviedb.org/3/search/${kind}?language=es-AR&query=${encodeURIComponent(q)}`;
+  const data = await getJson<{ results: TmdbResult[] }>(
+    isToken ? base : `${base}&api_key=${key}`,
+    isToken ? { headers: { Authorization: `Bearer ${key}` } } : undefined,
+  );
   return (data?.results ?? []).slice(0, LIMIT).map((r) => {
     const title = (kind === "movie" ? r.title : r.name) ?? "";
     const original = kind === "movie" ? r.original_title : r.original_name;

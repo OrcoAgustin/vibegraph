@@ -90,6 +90,12 @@ create table if not exists public.friendships (
   primary key (user_a, user_b)
 );
 
+-- Permisos a nivel tabla para usuarios logueados ------------------------
+-- (los proyectos nuevos de Supabase no los dan solos; sin esto: "permission denied for table")
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+
 -- Seguridad por fila (RLS) ----------------------------------------------
 alter table public.profiles enable row level security;
 alter table public.items enable row level security;
@@ -108,6 +114,9 @@ drop policy if exists "obras visibles" on public.items;
 create policy "obras visibles" on public.items for select to authenticated using (true);
 drop policy if exists "cargar obras" on public.items;
 create policy "cargar obras" on public.items for insert to authenticated with check (true);
+drop policy if exists "completar obras" on public.items;
+create policy "completar obras" on public.items for update to authenticated using (true) with check (true);
+create index if not exists items_tags_idx on public.items using gin (tags);
 
 drop policy if exists "mis gustos" on public.user_items;
 create policy "mis gustos" on public.user_items for all to authenticated

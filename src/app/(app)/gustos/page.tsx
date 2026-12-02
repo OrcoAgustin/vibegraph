@@ -2,6 +2,7 @@ import Link from "next/link";
 import { requireUser } from "@/lib/supabase/server";
 import { SearchAdd } from "@/components/SearchAdd";
 import { ItemRow } from "@/components/ItemRow";
+import { ImportPanel } from "@/components/ImportPanel";
 import { ITEM_TYPES, TYPE_LABEL, type Item, type ItemType } from "@/lib/types";
 
 type Row = { rating: number | null; items: Item | null };
@@ -34,6 +35,7 @@ export default async function GustosPage({ searchParams }: PageProps<"/gustos">)
       </div>
 
       <SearchAdd />
+      <ImportPanel />
 
       <div className="flex flex-wrap gap-1.5 text-sm">
         <Link
