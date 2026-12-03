@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildGraph, groupLeftovers, looseTag, stem, type GraphItem } from "@/lib/graph";
-import { discLayout, discRings } from "@/lib/disc";
+import { discLayout, discRings, tagNodeId } from "@/lib/disc";
 import type { ItemType } from "@/lib/types";
 
 const item = (id: string, title: string, tags: string[] | null, type: ItemType = "pelicula"): GraphItem => ({
@@ -113,17 +113,20 @@ describe("discRings (el disco crece con lo que abrís)", () => {
     likes: Array.from({ length: 40 }, (_, i) => ({ item: item(String(i), `Obra ${i}`, ["todo junto", `único ${i}`]), rating: 4 })),
     recs: [],
   });
+  const id = tagNodeId("pelicula", "todo junto");
+  const openTypes = new Set<ItemType>(["pelicula"]);
 
-  it("cerrado es chico; abrir un rasgo con muchas obras agranda el anillo de gustos", () => {
+  it("cerrado es chico; abrir un rasgo con muchas obras agranda el anillo de obras", () => {
     const closed = discRings(discLayout(many));
-    const opened = discRings(discLayout(many, { open: new Set(["todo junto"]) }));
-    const all = discRings(discLayout(many, { open: new Set(["todo junto"]), showAll: new Set(["todo junto"]) }));
+    const opened = discRings(discLayout(many, { openTypes, open: new Set([id]) }));
+    const all = discRings(discLayout(many, { openTypes, open: new Set([id]), showAll: new Set([id]) }));
     expect(closed.like).toBeLessThanOrEqual(opened.like);
     expect(all.like).toBeGreaterThan(opened.like);
   });
 
   it("los anillos van siempre de adentro hacia afuera", () => {
-    const r = discRings(discLayout(many, { open: new Set(["todo junto"]), showAll: new Set(["todo junto"]) }));
+    const r = discRings(discLayout(many, { openTypes, open: new Set([id]), showAll: new Set([id]) }));
+    expect(r.type).toBeLessThan(r.tag);
     expect(r.tag).toBeLessThan(r.like);
     expect(r.like).toBeLessThan(r.rec);
     expect(r.rec).toBeLessThan(r.edge);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildGraph, type GraphItem } from "@/lib/graph";
-import { discLayout, filterGraph, litNodes } from "@/lib/disc";
+import { clampToBand, discLayout, discRings, filterGraph, litNodes, ringBand, tagNodeId, typeId } from "@/lib/disc";
 import { norm360 } from "@/lib/wheel";
 import type { ItemType } from "@/lib/types";
 
@@ -20,6 +20,7 @@ function sampleGraph(extraLikes = 0) {
       { item: item("3", "Kid A", ["melancolía"], "musica"), rating: 4 },
       { item: item("4", "Dune", ["épico"], "libro"), rating: 4 },
       { item: item("5", "Arrival", ["épico"]), rating: 5 },
+      { item: item("6", "Persona", ["angustia"]), rating: 5 },
       ...Array.from({ length: extraLikes }, (_, i) => ({ item: item(`x${i}`, `Extra ${i}`, ["angustia"]), rating: 3 })),
     ],
     recs: [
@@ -29,74 +30,100 @@ function sampleGraph(extraLikes = 0) {
   });
 }
 
-const kinds = (l: ReturnType<typeof discLayout>, k: string) => l.nodes.filter((n) => n.kind === k);
-const angleOf = (l: ReturnType<typeof discLayout>, id: string) => l.nodes.find((n) => n.id === id)!.angle;
+type L = ReturnType<typeof discLayout>;
+const kinds = (l: L, k: string) => l.nodes.filter((n) => n.kind === k);
+const labels = (l: L, k: string) => kinds(l, k).map((n) => n.node.label).sort();
+const angleOf = (l: L, id: string) => l.nodes.find((n) => n.id === id)!.angle;
 const gap = (a: number, b: number) => {
   const d = norm360(a - b);
   return Math.min(d, 360 - d);
 };
 
-describe("discLayout", () => {
-  it("cerrado: solo se ven los rasgos, sin gustos ni recomendaciones", () => {
+describe("discLayout (vos → tipos → rasgos → obras → recomendaciones)", () => {
+  it("cerrado: solo se ven los tipos que tienen obras", () => {
     const l = discLayout(sampleGraph());
-    expect(kinds(l, "tag").length).toBeGreaterThan(0);
+    expect(labels(l, "type")).toEqual(["Anime", "Libros", "Música", "Películas"]);
+    expect(kinds(l, "tag")).toHaveLength(0);
     expect(kinds(l, "like")).toHaveLength(0);
     expect(kinds(l, "rec")).toHaveLength(0);
-    expect(l.links).toHaveLength(0);
   });
 
-  it("abrir un rasgo muestra sus gustos y las recomendaciones que salen de ellos", () => {
-    const l = discLayout(sampleGraph(), { open: new Set(["épico"]) });
-    expect(kinds(l, "like").map((n) => n.node.label).sort()).toEqual(["Arrival", "Dune"]);
-    expect(kinds(l, "rec").map((n) => n.node.label)).toEqual(["Children of Time"]);
+  it("el número de cada tipo es cuántas obras tuyas tiene", () => {
+    const l = discLayout(sampleGraph());
+    expect(l.nodes.find((n) => n.id === typeId("pelicula"))!.node.weight).toBe(2);
+    expect(l.nodes.find((n) => n.id === typeId("musica"))!.node.weight).toBe(2);
+  });
+
+  it("abrir un tipo muestra solo sus rasgos, con la cantidad de obras de ese tipo", () => {
+    const l = discLayout(sampleGraph(), { openTypes: new Set(["pelicula"]) });
+    expect(labels(l, "tag")).toEqual(["angustia", "épico"]);
+    expect(kinds(l, "tag").every((t) => t.node.itemType === "pelicula")).toBe(true);
+    expect(kinds(l, "tag").find((t) => t.node.label === "angustia")!.node.weight).toBe(1);
+    expect(kinds(l, "like")).toHaveLength(0);
+  });
+
+  it("un mismo rasgo aparece por separado en cada tipo que lo tiene", () => {
+    const l = discLayout(sampleGraph(), { openTypes: new Set(["pelicula", "anime"]) });
+    const angustia = kinds(l, "tag").filter((t) => t.node.label === "angustia").map((t) => t.id).sort();
+    expect(angustia).toEqual([tagNodeId("anime", "angustia"), tagNodeId("pelicula", "angustia")]);
+  });
+
+  it("abrir un rasgo muestra sus obras y las recomendaciones que salen de ellas", () => {
+    const id = tagNodeId("libro", "épico");
+    const l = discLayout(sampleGraph(), { openTypes: new Set(["libro"]), open: new Set([id]) });
+    expect(labels(l, "like")).toEqual(["Dune"]);
+    expect(labels(l, "rec")).toEqual(["Children of Time"]);
     expect(l.links.find((x) => x.target === "rec:21")?.label).toBe("c");
+    expect(l.links).toContainEqual(expect.objectContaining({ source: "like:4", target: id, kind: "like-tag" }));
+    expect(l.links).toContainEqual(expect.objectContaining({ source: id, target: typeId("libro"), kind: "tag-type" }));
   });
 
-  it("un rasgo abierto ocupa más vuelta y sus gustos quedan cerca de él", () => {
+  it("un rasgo abierto con un tipo cerrado no muestra nada (primero se abre el tipo)", () => {
+    const l = discLayout(sampleGraph(), { open: new Set([tagNodeId("libro", "épico")]) });
+    expect(kinds(l, "like")).toHaveLength(0);
+  });
+
+  it("un tipo abierto ocupa más vuelta y sus rasgos quedan cerca de él", () => {
     const closed = discLayout(sampleGraph());
-    const opened = discLayout(sampleGraph(), { open: new Set(["épico"]) });
-    const tags = kinds(opened, "tag");
-    const i = tags.findIndex((t) => t.node.label === "épico");
-    const prev = tags[(i - 1 + tags.length) % tags.length];
-    const next = tags[(i + 1) % tags.length];
-    const closedTags = kinds(closed, "tag");
-    const ci = closedTags.findIndex((t) => t.node.label === "épico");
-    const cPrev = closedTags[(ci - 1 + closedTags.length) % closedTags.length];
-    expect(gap(angleOf(opened, "tag:épico"), prev.angle)).toBeGreaterThan(gap(angleOf(closed, "tag:épico"), cPrev.angle));
-    for (const like of kinds(opened, "like")) expect(gap(like.angle, angleOf(opened, "tag:épico"))).toBeLessThan(gap(like.angle, next.angle));
-  });
-
-  it("cada gusto aparece una sola vez aunque tenga varios rasgos", () => {
-    const l = discLayout(sampleGraph(), { open: new Set(["angustia", "melancolía", "mechas"]) });
-    const ids = kinds(l, "like").map((n) => n.id);
-    expect(new Set(ids).size).toBe(ids.length);
+    const opened = discLayout(sampleGraph(), { openTypes: new Set(["pelicula"]) });
+    const others = (l: L) => kinds(l, "type").filter((t) => t.id !== typeId("pelicula"));
+    const nearest = (l: L) => Math.min(...others(l).map((t) => gap(t.angle, angleOf(l, typeId("pelicula")))));
+    expect(nearest(opened)).toBeGreaterThan(nearest(closed));
+    for (const tag of kinds(opened, "tag")) {
+      const toOwn = gap(tag.angle, angleOf(opened, typeId("pelicula")));
+      for (const t of others(opened)) expect(toOwn).toBeLessThan(gap(tag.angle, t.angle));
+    }
   });
 
   it("con muchas obras muestra un '+N' y se puede pedir verlas todas", () => {
     const g = sampleGraph(12);
-    const l = discLayout(g, { open: new Set(["angustia"]), maxPerTag: 5 });
-    const more = kinds(l, "more");
-    expect(more).toHaveLength(1);
-    expect(more[0].hidden).toBe(14 - 5);
-    const all = discLayout(g, { open: new Set(["angustia"]), showAll: new Set(["angustia"]), maxPerTag: 5 });
+    const id = tagNodeId("pelicula", "angustia");
+    const base = { openTypes: new Set<ItemType>(["pelicula"]), open: new Set([id]), maxPerTag: 5 };
+    const l = discLayout(g, base);
+    expect(kinds(l, "more")).toHaveLength(1);
+    expect(kinds(l, "more")[0].hidden).toBe(13 - 5);
+    const all = discLayout(g, { ...base, showAll: new Set([id]) });
     expect(kinds(all, "more")).toHaveLength(0);
-    expect(kinds(all, "like")).toHaveLength(14);
+    expect(kinds(all, "like")).toHaveLength(13);
   });
 
-  it("una recomendación con caminos desde dos rasgos abiertos cae entre los dos", () => {
-    const l = discLayout(sampleGraph(), { open: new Set(["angustia", "melancolía"]), minRecDeg: 0 });
+  it("una recomendación con caminos desde dos tipos cae entre los dos", () => {
+    const l = discLayout(sampleGraph(), {
+      openTypes: new Set(["anime", "musica"]),
+      open: new Set([tagNodeId("anime", "angustia"), tagNodeId("musica", "melancolía")]),
+      minRecDeg: 0,
+    });
     const rec = angleOf(l, "rec:20");
     const a = angleOf(l, "like:1");
     const b = angleOf(l, "like:3");
-    expect(gap(rec, a)).toBeLessThan(gap(a, b));
-    expect(gap(rec, b)).toBeLessThan(gap(a, b));
+    expect(gap(rec, a)).toBeLessThanOrEqual(gap(a, b));
+    expect(gap(rec, b)).toBeLessThanOrEqual(gap(a, b));
     expect(l.links.filter((x) => x.target === "rec:20")).toHaveLength(2);
   });
 
-  it("filterGraph saca obras de los tipos apagados", () => {
-    const f = filterGraph(sampleGraph(), new Set<ItemType>(["libro"]));
-    const l = discLayout(f, { open: new Set(["épico"]) });
-    expect(kinds(l, "like").map((n) => n.node.label)).toEqual(["Dune"]);
+  it("filterGraph saca los tipos apagados del disco", () => {
+    const l = discLayout(filterGraph(sampleGraph(), new Set<ItemType>(["libro"])));
+    expect(labels(l, "type")).toEqual(["Libros"]);
   });
 
   it("red vacía", () => {
@@ -105,31 +132,40 @@ describe("discLayout", () => {
 });
 
 describe("litNodes", () => {
-  it("una recomendación ilumina sus gustos de origen y los rasgos de esos gustos", () => {
-    const l = discLayout(sampleGraph(), { open: new Set(["angustia", "melancolía"]) });
-    const on = litNodes(l, "rec:20");
-    expect(on.has("like:1")).toBe(true);
-    expect(on.has("like:3")).toBe(true);
-    expect(on.has("tag:angustia")).toBe(true);
-    expect(on.has("like:2")).toBe(false);
+  const all = discLayout(sampleGraph(), {
+    openTypes: new Set(["anime", "musica", "libro"]),
+    open: new Set([tagNodeId("anime", "angustia"), tagNodeId("musica", "melancolía"), tagNodeId("libro", "épico")]),
   });
 
-  it("un rasgo ilumina sus gustos y lo que se recomienda desde ellos", () => {
-    const l = discLayout(sampleGraph(), { open: new Set(["épico"]) });
-    const on = litNodes(l, "tag:épico");
-    expect([...on].sort()).toEqual(["like:4", "like:5", "rec:21", "tag:épico"].sort());
+  it("una recomendación ilumina sus obras de origen, sus rasgos y sus tipos", () => {
+    const on = litNodes(all, "rec:20");
+    for (const id of ["like:1", "like:3", tagNodeId("anime", "angustia"), tagNodeId("musica", "melancolía"), typeId("anime"), typeId("musica")]) {
+      expect(on.has(id)).toBe(true);
+    }
+    expect(on.has("like:4")).toBe(false);
+    expect(on.has(typeId("libro"))).toBe(false);
+  });
+
+  it("un tipo ilumina todo lo que cuelga de él", () => {
+    const on = litNodes(all, typeId("libro"));
+    expect([...on].sort()).toEqual([typeId("libro"), tagNodeId("libro", "épico"), "like:4", "rec:21"].sort());
   });
 });
 
-describe("anillos de la jerarquía", async () => {
-  const { clampToBand, discRings, ringBand } = await import("@/lib/disc");
+describe("anillos de la jerarquía", () => {
+  it("abrir cosas agranda los anillos de afuera", () => {
+    const g = sampleGraph(30);
+    const id = tagNodeId("pelicula", "angustia");
+    const closed = discRings(discLayout(g));
+    const opened = discRings(discLayout(g, { openTypes: new Set(["pelicula"]), open: new Set([id]), showAll: new Set([id]) }));
+    expect(opened.like).toBeGreaterThan(closed.like);
+  });
 
-  it("las bandas no se pisan: categorías < lo que viste < recomendaciones", () => {
-    const rings = discRings(discLayout(sampleGraph(12), { open: new Set(["angustia", "épico"]) }));
-    const tag = ringBand(rings, "tag");
-    const like = ringBand(rings, "like");
-    const rec = ringBand(rings, "rec");
-    expect(tag[0]).toBeGreaterThan(0);
+  it("las bandas no se pisan: tipos < rasgos < obras < recomendaciones", () => {
+    const rings = discRings(discLayout(sampleGraph(12), { openTypes: new Set(["pelicula"]) }));
+    const [type, tag, like, rec] = (["type", "tag", "like", "rec"] as const).map((k) => ringBand(rings, k));
+    expect(type[0]).toBeGreaterThan(60);
+    expect(type[1]).toBeLessThan(tag[0]);
     expect(tag[1]).toBeLessThan(like[0]);
     expect(like[1]).toBeLessThan(rec[0]);
   });

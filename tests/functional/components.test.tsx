@@ -263,20 +263,29 @@ describe("RedDisc (la red como disco que se abre)", async () => {
       },
     ],
   });
+  // Los nodos de tipo y rasgo se nombran "<nombre> (<cantidad>)"; así no se confunden con los filtros.
   const node = (name: string | RegExp) => screen.getByRole("button", { name });
+  const typeNode = (label: string) => node(new RegExp(`^${label} \\(\\d+\\)$`));
+  const tagNode = (label: string, n?: number) => screen.getAllByRole("button", { name: new RegExp(`^${label} \\(\\d+\\)$`) })[n ?? 0];
+  const hasTitle = (t: string) => screen.queryByText(t, { selector: "title" }) !== null;
 
-  it("arranca solo con los rasgos", () => {
+  it("arranca solo con los tipos", () => {
     render(<RedDisc graph={graph} />);
-    expect(node(/^angustia/)).toBeInTheDocument();
-    expect(node(/^épico/)).toBeInTheDocument();
-    expect(screen.queryByText("Evangelion", { selector: "title" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Blade Runner 2049", { selector: "title" })).not.toBeInTheDocument();
+    expect(typeNode("Anime")).toBeInTheDocument();
+    expect(typeNode("Libros")).toBeInTheDocument();
+    expect(typeNode("Música")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^angustia/ })).not.toBeInTheDocument();
+    expect(hasTitle("Evangelion")).toBe(false);
   });
 
-  it("abrir un rasgo saca sus gustos y la recomendación; tocar la recomendación muestra el camino", async () => {
+  it("tipo → rasgo → obras y recomendación; tocar la recomendación muestra el camino", async () => {
     render(<RedDisc graph={graph} />);
-    await userEvent.click(node(/^angustia/));
-    expect(screen.getByText("Evangelion", { selector: "title" })).toBeInTheDocument();
+    await userEvent.click(typeNode("Anime"));
+    await userEvent.click(tagNode("angustia"));
+    expect(hasTitle("Evangelion")).toBe(true);
+    expect(hasTitle("Kid A")).toBe(false); // es música: está en otro tipo
+    await userEvent.click(typeNode("Música"));
+    await userEvent.click(screen.getAllByRole("button", { name: /^angustia \(\d+\)$/ }).find((b) => b.getAttribute("aria-pressed") === "false")!);
     await userEvent.click(node("Blade Runner 2049"));
     const panel = screen.getByText("Soledad y tecnología.").closest("div")!;
     expect(panel).toHaveTextContent("Evangelion → soledad y tecnología");
@@ -284,45 +293,51 @@ describe("RedDisc (la red como disco que se abre)", async () => {
     expect(screen.getByTestId("edge-like:1->rec:20")).toHaveAttribute("opacity", "1");
   });
 
-  it("tocar dos veces un rasgo abierto lo cierra", async () => {
+  it("tocar dos veces un tipo abierto lo cierra junto con sus rasgos", async () => {
     render(<RedDisc graph={graph} />);
-    await userEvent.click(node(/^angustia/));
-    await userEvent.click(node(/^angustia/));
-    expect(screen.queryByText("Evangelion", { selector: "title" })).not.toBeInTheDocument();
+    await userEvent.click(typeNode("Anime"));
+    await userEvent.click(tagNode("angustia"));
+    await userEvent.click(typeNode("Anime"));
+    await userEvent.click(typeNode("Anime"));
+    expect(screen.queryByRole("button", { name: /^angustia/ })).not.toBeInTheDocument();
+    expect(hasTitle("Evangelion")).toBe(false);
   });
 
   it("el '+N' muestra el resto de las obras del rasgo", async () => {
     render(<RedDisc graph={graph} />);
-    await userEvent.click(node(/^épico/));
-    expect(screen.queryByText("Extra 9", { selector: "title" })).not.toBeInTheDocument();
+    await userEvent.click(typeNode("Libros"));
+    await userEvent.click(tagNode("épico"));
+    expect(hasTitle("Extra 9")).toBe(false);
     await userEvent.click(node(/^Ver \d+ más de épico$/));
-    expect(screen.getByText("Extra 9", { selector: "title" })).toBeInTheDocument();
+    expect(hasTitle("Extra 9")).toBe(true);
   });
 
-  it("mantiene la jerarquía: vos en el centro, después categorías, lo que viste y las recomendaciones", async () => {
+  it("mantiene la jerarquía: vos, tipos, rasgos, obras y recomendaciones, de adentro hacia afuera", async () => {
     // Con movimiento reducido la física se resuelve de una, así se pueden medir las posiciones.
     vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("reduce"), addEventListener() {}, removeEventListener() {} }));
     render(<RedDisc graph={graph} me="agus" />);
     expect(screen.getByTestId("me")).toHaveTextContent("@agus");
-    await userEvent.click(node(/^angustia/));
-    await waitFor(() => expect(screen.getByText("Blade Runner 2049", { selector: "title" })).toBeInTheDocument());
-    const radius = (name: string | RegExp) => {
-      const t = node(name).getAttribute("transform")!.match(/translate\(([-\d.]+) ([-\d.]+)\)/)!;
+    await userEvent.click(typeNode("Anime"));
+    await userEvent.click(tagNode("angustia"));
+    await waitFor(() => expect(hasTitle("Blade Runner 2049")).toBe(true));
+    const radius = (el: Element) => {
+      const t = el.getAttribute("transform")!.match(/translate\(([-\d.]+) ([-\d.]+)\)/)!;
       return Math.hypot(Number(t[1]), Number(t[2]));
     };
-    const tags = [radius(/^angustia/), radius(/^épico/)];
-    const likes = [radius("Evangelion"), radius("Kid A")];
-    const rec = radius("Blade Runner 2049");
-    expect(Math.min(...tags)).toBeGreaterThan(42); // afuera del círculo de "vos"
-    expect(Math.max(...tags)).toBeLessThan(Math.min(...likes));
-    expect(Math.max(...likes)).toBeLessThan(rec);
+    const types = [radius(typeNode("Anime")), radius(typeNode("Libros"))];
+    const tag = radius(tagNode("angustia"));
+    const like = radius(node("Evangelion"));
+    const rec = radius(node("Blade Runner 2049"));
+    expect(Math.min(...types)).toBeGreaterThan(56); // afuera del círculo de "vos"
+    expect(Math.max(...types)).toBeLessThan(tag);
+    expect(tag).toBeLessThan(like);
+    expect(like).toBeLessThan(rec);
   });
 
-  it("los filtros por tipo sacan esas obras", async () => {
+  it("los filtros por tipo sacan ese tipo del disco", async () => {
     render(<RedDisc graph={graph} />);
-    await userEvent.click(node(/^angustia/));
     await userEvent.click(screen.getByRole("button", { name: "Anime" }));
-    expect(screen.queryByText("Evangelion", { selector: "title" })).not.toBeInTheDocument();
-    expect(screen.getByText("Kid A", { selector: "title" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Anime \(\d+\)$/ })).not.toBeInTheDocument();
+    expect(typeNode("Música")).toBeInTheDocument();
   });
 });

@@ -83,13 +83,15 @@ export async function tagUntaggedItems(
   }
 
   const batch = pending.slice(0, TAG_BATCH);
-  const llm = deps.llm ?? makeClaudeCall(TAG_MODEL, 1500);
+  const llm = deps.llm ?? makeClaudeCall(TAG_MODEL, 4000);
   const prompt = buildTagPrompt(batch, await popularTags(supabase));
 
   let text: string;
+  let stopReason: string | null;
   try {
     const res = await llm(TAG_SYSTEM, prompt);
     text = res.text;
+    stopReason = res.stopReason;
     console.log(`[tags] ${batch.length} obras, tokens in=${res.inputTokens} out=${res.outputTokens}`);
   } catch (e) {
     console.error("[tags] Error del LLM", e);
@@ -99,7 +101,7 @@ export async function tagUntaggedItems(
   const parsed = parseTagLines(text);
   if (parsed.size === 0) {
     // Respuesta ilegible: no se guarda nada, así esas obras no quedan marcadas como "sin rasgos" para siempre.
-    console.error("[tags] No se pudo leer la respuesta del modelo:", text.slice(0, 300));
+        console.error("[tags] No se pudo leer la respuesta del modelo:", { stopReason, text: text.slice(0, 300) });
     return { tagged: 0, remaining: pending.length, error: "El modelo respondió en un formato que no se pudo leer" };
   }
 

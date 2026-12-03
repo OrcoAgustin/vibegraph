@@ -3,7 +3,17 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { forceCollide, forceSimulation, forceX, forceY, type Simulation } from "d3-force";
 import type { Graph } from "@/lib/graph";
-import { clampToBand, discLayout, discRings, filterGraph, litNodes, ringBand, type DiscKind, type DiscNode } from "@/lib/disc";
+import {
+  clampToBand,
+  discLayout,
+  discRings,
+  filterGraph,
+  litNodes,
+  ringBand,
+  TYPE_PLURAL,
+  type DiscKind,
+  type DiscNode,
+} from "@/lib/disc";
 import { ITEM_TYPES, TYPE_LABEL, type ItemType } from "@/lib/types";
 
 export const TYPE_COLOR: Record<ItemType, string> = {
@@ -34,11 +44,26 @@ const VIOLET = "#8b5cf6";
 const MUTED = "#52525b";
 
 const nodeRadius = (n: DiscNode) =>
-  n.kind === "tag" ? 16 + Math.min(n.node.weight, 8) * 2.5 : n.kind === "rec" ? 23 : n.kind === "more" ? 16 : 20;
+  n.kind === "type"
+    ? 28 + Math.min(n.node.weight, 40) * 0.3
+    : n.kind === "tag"
+      ? 14 + Math.min(n.node.weight, 8) * 2.2
+      : n.kind === "rec"
+        ? 23
+        : n.kind === "more"
+          ? 16
+          : 20;
 
 const polar = (r: number, deg: number): [number, number] => {
   const a = ((deg - 90) * Math.PI) / 180;
   return [r * Math.cos(a), r * Math.sin(a)];
+};
+
+/** Copia del set sin ese valor. */
+const without = <T,>(set: Set<T>, v: T) => {
+  const next = new Set(set);
+  next.delete(v);
+  return next;
 };
 
 const shortLabel = (s: string, n = 16) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -62,11 +87,15 @@ type SimNode = {
 export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
   const uid = useId().replace(/:/g, "");
   const [types, setTypes] = useState<Set<ItemType>>(new Set(ITEM_TYPES));
+  const [openTypes, setOpenTypes] = useState<Set<ItemType>>(new Set());
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [showAll, setShowAll] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<string | null>(null);
 
-  const layout = useMemo(() => discLayout(filterGraph(graph, types), { open, showAll }), [graph, types, open, showAll]);
+  const layout = useMemo(
+    () => discLayout(filterGraph(graph, types), { openTypes, open, showAll }),
+    [graph, types, openTypes, open, showAll],
+  );
   const rings = useMemo(() => discRings(layout), [layout]);
 
   // Posiciones de la física: persisten entre layouts para que lo que ya estaba no salte.
@@ -75,8 +104,8 @@ export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
     const prev = simNodes.current;
     const next = new Map<string, SimNode>();
     const parentOf = (n: DiscNode): SimNode | undefined => {
-      if (n.kind === "like" || n.kind === "more") {
-        const l = layout.links.find((x) => x.source === n.id && x.kind === "like-tag");
+      if (n.kind === "like" || n.kind === "more" || n.kind === "tag") {
+        const l = layout.links.find((x) => x.source === n.id && (x.kind === "like-tag" || x.kind === "tag-type"));
         return l ? (next.get(l.target) ?? prev.get(l.target)) : undefined;
       }
       if (n.kind === "rec") {
@@ -136,7 +165,7 @@ export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
       const el = linkEls.current.get(l.id);
       const s = simNodes.current.get(l.source);
       const t = simNodes.current.get(l.target);
-      if (el && s && t) el.setAttribute("d", linkPath(s, t, l.kind === "like-tag"));
+      if (el && s && t) el.setAttribute("d", linkPath(s, t, l.kind === "like-tag" || l.kind === "tag-type"));
     }
   };
 
@@ -337,17 +366,26 @@ export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
       setShowAll((prev) => new Set(prev).add(n.tag!));
       return;
     }
-    if (n.kind === "tag") {
-      const label = n.node.label;
-      if (open.has(label) && selected === n.id) {
-        setOpen((prev) => {
-          const next = new Set(prev);
-          next.delete(label);
-          return next;
-        });
+    // Tipos y rasgos se abren con un toque; tocarlos de nuevo (ya seleccionados) los cierra.
+    if (n.kind === "type") {
+      const t = n.node.itemType!;
+      if (openTypes.has(t) && selected === n.id) {
+        setOpenTypes((prev) => without(prev, t));
+        // Al cerrar un tipo se cierran también sus rasgos.
+        setOpen((prev) => new Set([...prev].filter((id) => !id.startsWith(`tag:${t}:`))));
         setSelected(null);
       } else {
-        setOpen((prev) => new Set(prev).add(label));
+        setOpenTypes((prev) => new Set(prev).add(t));
+        setSelected(n.id);
+      }
+      return;
+    }
+    if (n.kind === "tag") {
+      if (open.has(n.id) && selected === n.id) {
+        setOpen((prev) => without(prev, n.id));
+        setSelected(null);
+      } else {
+        setOpen((prev) => new Set(prev).add(n.id));
         setSelected(n.id);
       }
       return;
@@ -406,6 +444,7 @@ export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
   };
 
   const reset = () => {
+    setOpenTypes(new Set());
     setOpen(new Set());
     setShowAll(new Set());
     setSelected(null);
@@ -426,7 +465,7 @@ export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
   };
 
   const clip = `disc-clip-${uid}`;
-  const order: DiscKind[] = ["tag", "like", "more", "rec"];
+  const order: DiscKind[] = ["type", "tag", "like", "more", "rec"];
 
   return (
     <div className="space-y-3">
@@ -447,7 +486,7 @@ export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
         <span className="flex-1" />
         <button
           onClick={reset}
-          disabled={open.size === 0 && !selected}
+          disabled={openTypes.size === 0 && open.size === 0 && !selected}
           className="rounded-full bg-neutral-800 px-3 py-1 hover:bg-neutral-700 disabled:opacity-40"
         >
           Cerrar todo
@@ -485,7 +524,7 @@ export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
         <g>
           {layout.links.map((l) => {
             const on = !!lit && lit.has(l.source) && lit.has(l.target);
-            const isPath = l.kind !== "like-tag";
+            const isPath = l.kind === "path" || l.kind === "tag-rec";
             return (
               <path
                 key={l.id}
@@ -536,9 +575,13 @@ export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
               const dim = !!lit && !lit.has(n.id);
               const isSel = selected === n.id;
               const color = n.kind === "tag" || n.kind === "more" ? VIOLET : TYPE_COLOR[n.node.itemType!];
-              const isOpen = n.kind === "tag" && open.has(n.node.label);
+              const isOpen = (n.kind === "tag" && open.has(n.id)) || (n.kind === "type" && openTypes.has(n.node.itemType!));
               const title =
-                n.kind === "more" ? `Ver ${n.hidden} más de ${n.tag}` : n.kind === "tag" ? `${n.node.label} (${n.node.weight})` : n.node.label;
+                n.kind === "more"
+                  ? `Ver ${n.hidden} más de ${n.node.label}`
+                  : n.kind === "tag" || n.kind === "type"
+                    ? `${n.node.label} (${n.node.weight})`
+                    : n.node.label;
               return (
                 <g
                   key={n.id}
@@ -552,11 +595,11 @@ export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
                   role="button"
                   tabIndex={0}
                   aria-label={title}
-                  aria-pressed={n.kind === "tag" ? isOpen : isSel}
+                  aria-pressed={n.kind === "tag" || n.kind === "type" ? isOpen : isSel}
                   onClick={(e) => e.stopPropagation()}
                   {...nodeHandlers(n)}
                 >
-                  <title>{n.kind === "tag" ? n.node.label : title}</title>
+                  <title>{n.kind === "tag" || n.kind === "type" ? n.node.label : title}</title>
                   {n.kind === "tag" && (
                     <>
                       <circle r={r} fill={VIOLET} fillOpacity={isOpen ? 0.35 : 0.2} stroke={VIOLET} strokeWidth={isOpen || isSel ? 2.5 : 1} />
@@ -569,6 +612,26 @@ export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
                         fontSize={14}
                         fontWeight={600}
                         fill="#e4e4e7"
+                        stroke={DISC}
+                        strokeWidth={4}
+                        paintOrder="stroke"
+                      >
+                        {n.node.label}
+                      </text>
+                    </>
+                  )}
+                  {n.kind === "type" && (
+                    <>
+                      <circle r={r} fill={color} fillOpacity={isOpen ? 0.3 : 0.16} stroke={color} strokeWidth={isOpen || isSel ? 2.5 : 1.25} />
+                      <text y={5} textAnchor="middle" fontSize={14} fontWeight={600} fill="#f4f4f5">
+                        {n.node.weight}
+                      </text>
+                      <text
+                        y={-r - 9}
+                        textAnchor="middle"
+                        fontSize={16}
+                        fontWeight={700}
+                        fill="#f4f4f5"
                         stroke={DISC}
                         strokeWidth={4}
                         paintOrder="stroke"
@@ -640,9 +703,9 @@ export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
       <div className="min-h-[76px] rounded-lg border border-neutral-800 bg-neutral-900/60 p-3 text-sm" aria-live="polite">
         {!sel && (
           <p className="text-neutral-400">
-            De adentro hacia afuera: vos, tus categorías (el número es cuántas cosas tuyas tiene cada una), lo que viste
-            y, en el borde, lo que te recomendamos. Tocá una categoría para abrirla. Rueda o pellizco para hacer zoom,
-            arrastrá el fondo para moverte y cualquier nodo para correrlo por su anillo.
+            De adentro hacia afuera: vos, tus tipos de obra, sus rasgos, lo que viste y, en el borde, lo que te
+            recomendamos. Tocá un tipo para ver sus rasgos y un rasgo para ver sus obras. Rueda o pellizco para hacer
+            zoom, arrastrá el fondo para moverte y cualquier nodo para correrlo por su anillo.
           </p>
         )}
         {sel?.kind === "rec" && (
@@ -686,10 +749,26 @@ export function RedDisc({ graph, me }: { graph: Graph; me?: string }) {
             </p>
           </div>
         )}
-        {sel?.kind === "tag" && (
+        {sel?.kind === "type" && (
           <div>
             <p className="font-semibold">
               {sel.node.label} <span className="font-normal text-neutral-400">· {sel.node.weight} obras tuyas</span>
+            </p>
+            <p className="mt-1 text-xs text-neutral-400">
+              {(() => {
+                const tags = layout.nodes.filter((n) => n.kind === "tag" && n.node.itemType === sel.node.itemType).length;
+                return `${tags} ${tags === 1 ? "rasgo" : "rasgos"}. Tocá uno para ver sus obras, o ${sel.node.label} otra vez para cerrarlo.`;
+              })()}
+            </p>
+          </div>
+        )}
+        {sel?.kind === "tag" && (
+          <div>
+            <p className="font-semibold">
+              {sel.node.label}{" "}
+              <span className="font-normal text-neutral-400">
+                · {sel.node.weight} {TYPE_PLURAL[sel.node.itemType!].toLowerCase()}
+              </span>
             </p>
             <p className="mt-1 text-xs text-neutral-400">
               {(() => {
