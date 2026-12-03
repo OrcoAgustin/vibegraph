@@ -179,3 +179,150 @@ describe("ImportPanel", () => {
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Listo: 25/25 procesadas, 5 importadas, 20 sin encontrar"));
   });
 });
+
+describe("RedWheel (la red como disco)", async () => {
+  const { RedWheel } = await import("@/components/RedWheel");
+  const { buildGraph } = await import("@/lib/graph");
+  const it_ = (id: string, title: string, tags: string[], type: Item["type"]) => ({ id, title, type, image_url: null, tags });
+  const graph = buildGraph({
+    likes: [
+      { item: it_("1", "Evangelion", ["angustia"], "anime"), rating: 5 },
+      { item: it_("2", "Kid A", ["angustia"], "musica"), rating: 4 },
+      { item: it_("3", "Dune", ["épico"], "libro"), rating: 5 },
+      ...Array.from({ length: 10 }, (_, i) => ({ item: it_(`x${i}`, `Extra ${i}`, ["épico"], "libro"), rating: 3 })),
+    ],
+    recs: [
+      {
+        id: "r1",
+        item: it_("20", "Blade Runner 2049", [], "pelicula"),
+        reason: "Soledad y tecnología.",
+        path: [
+          { desde: "Evangelion", rasgo: "soledad y tecnología" },
+          { desde: "Kid A", rasgo: "melancolía electrónica" },
+        ],
+      },
+    ],
+  });
+
+  it("dibuja los rasgos en el disco y los gustos como pósters", () => {
+    render(<RedWheel graph={graph} />);
+    expect(screen.getByText("angustia")).toBeInTheDocument();
+    expect(screen.getByText("épico")).toBeInTheDocument();
+    expect(screen.getByText("Evangelion", { selector: "title" })).toBeInTheDocument();
+    expect(screen.getByText("Blade Runner 2049", { selector: "title" })).toBeInTheDocument();
+  });
+
+  it("tocar una recomendación muestra el porqué y el camino, y resalta sus aristas", async () => {
+    render(<RedWheel graph={graph} />);
+    await userEvent.click(screen.getByText("Blade Runner 2049", { selector: "title" }));
+    const panel = screen.getByText("Soledad y tecnología.").closest("div")!;
+    expect(panel).toHaveTextContent("Evangelion → soledad y tecnología");
+    expect(panel).toHaveTextContent("Kid A → melancolía electrónica");
+    expect(screen.getByTestId("edge-like:1->rec:20")).toHaveAttribute("opacity", "1");
+  });
+
+  it("los sectores con muchas obras muestran '+N' y se expanden al tocarlo", async () => {
+    render(<RedWheel graph={graph} />);
+    const more = screen.getByText(/^\+\d+$/);
+    const hidden = Number(more.textContent!.slice(1));
+    expect(hidden).toBeGreaterThan(0);
+    expect(screen.queryByText("Extra 9", { selector: "title" })).not.toBeInTheDocument();
+    await userEvent.click(more);
+    expect(screen.getByText("Extra 9", { selector: "title" })).toBeInTheDocument();
+    expect(screen.queryByText(/^\+\d+$/)).not.toBeInTheDocument();
+  });
+
+  it("los filtros por tipo sacan esas obras del disco", async () => {
+    render(<RedWheel graph={graph} />);
+    await userEvent.click(screen.getByRole("button", { name: "Anime" }));
+    expect(screen.queryByText("Evangelion", { selector: "title" })).not.toBeInTheDocument();
+    expect(screen.getByText("Kid A", { selector: "title" })).toBeInTheDocument();
+  });
+});
+
+describe("RedDisc (la red como disco que se abre)", async () => {
+  const { RedDisc } = await import("@/components/RedDisc");
+  const { buildGraph } = await import("@/lib/graph");
+  const it_ = (id: string, title: string, tags: string[], type: Item["type"]) => ({ id, title, type, image_url: null, tags });
+  const graph = buildGraph({
+    likes: [
+      { item: it_("1", "Evangelion", ["angustia"], "anime"), rating: 5 },
+      { item: it_("2", "Kid A", ["angustia"], "musica"), rating: 4 },
+      { item: it_("3", "Dune", ["épico"], "libro"), rating: 5 },
+      ...Array.from({ length: 10 }, (_, i) => ({ item: it_(`x${i}`, `Extra ${i}`, ["épico"], "libro"), rating: 3 })),
+    ],
+    recs: [
+      {
+        id: "r1",
+        item: it_("20", "Blade Runner 2049", [], "pelicula"),
+        reason: "Soledad y tecnología.",
+        path: [
+          { desde: "Evangelion", rasgo: "soledad y tecnología" },
+          { desde: "Kid A", rasgo: "melancolía electrónica" },
+        ],
+      },
+    ],
+  });
+  const node = (name: string | RegExp) => screen.getByRole("button", { name });
+
+  it("arranca solo con los rasgos", () => {
+    render(<RedDisc graph={graph} />);
+    expect(node(/^angustia/)).toBeInTheDocument();
+    expect(node(/^épico/)).toBeInTheDocument();
+    expect(screen.queryByText("Evangelion", { selector: "title" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Blade Runner 2049", { selector: "title" })).not.toBeInTheDocument();
+  });
+
+  it("abrir un rasgo saca sus gustos y la recomendación; tocar la recomendación muestra el camino", async () => {
+    render(<RedDisc graph={graph} />);
+    await userEvent.click(node(/^angustia/));
+    expect(screen.getByText("Evangelion", { selector: "title" })).toBeInTheDocument();
+    await userEvent.click(node("Blade Runner 2049"));
+    const panel = screen.getByText("Soledad y tecnología.").closest("div")!;
+    expect(panel).toHaveTextContent("Evangelion → soledad y tecnología");
+    expect(panel).toHaveTextContent("Kid A → melancolía electrónica");
+    expect(screen.getByTestId("edge-like:1->rec:20")).toHaveAttribute("opacity", "1");
+  });
+
+  it("tocar dos veces un rasgo abierto lo cierra", async () => {
+    render(<RedDisc graph={graph} />);
+    await userEvent.click(node(/^angustia/));
+    await userEvent.click(node(/^angustia/));
+    expect(screen.queryByText("Evangelion", { selector: "title" })).not.toBeInTheDocument();
+  });
+
+  it("el '+N' muestra el resto de las obras del rasgo", async () => {
+    render(<RedDisc graph={graph} />);
+    await userEvent.click(node(/^épico/));
+    expect(screen.queryByText("Extra 9", { selector: "title" })).not.toBeInTheDocument();
+    await userEvent.click(node(/^Ver \d+ más de épico$/));
+    expect(screen.getByText("Extra 9", { selector: "title" })).toBeInTheDocument();
+  });
+
+  it("mantiene la jerarquía: vos en el centro, después categorías, lo que viste y las recomendaciones", async () => {
+    // Con movimiento reducido la física se resuelve de una, así se pueden medir las posiciones.
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("reduce"), addEventListener() {}, removeEventListener() {} }));
+    render(<RedDisc graph={graph} me="agus" />);
+    expect(screen.getByTestId("me")).toHaveTextContent("@agus");
+    await userEvent.click(node(/^angustia/));
+    await waitFor(() => expect(screen.getByText("Blade Runner 2049", { selector: "title" })).toBeInTheDocument());
+    const radius = (name: string | RegExp) => {
+      const t = node(name).getAttribute("transform")!.match(/translate\(([-\d.]+) ([-\d.]+)\)/)!;
+      return Math.hypot(Number(t[1]), Number(t[2]));
+    };
+    const tags = [radius(/^angustia/), radius(/^épico/)];
+    const likes = [radius("Evangelion"), radius("Kid A")];
+    const rec = radius("Blade Runner 2049");
+    expect(Math.min(...tags)).toBeGreaterThan(42); // afuera del círculo de "vos"
+    expect(Math.max(...tags)).toBeLessThan(Math.min(...likes));
+    expect(Math.max(...likes)).toBeLessThan(rec);
+  });
+
+  it("los filtros por tipo sacan esas obras", async () => {
+    render(<RedDisc graph={graph} />);
+    await userEvent.click(node(/^angustia/));
+    await userEvent.click(screen.getByRole("button", { name: "Anime" }));
+    expect(screen.queryByText("Evangelion", { selector: "title" })).not.toBeInTheDocument();
+    expect(screen.getByText("Kid A", { selector: "title" })).toBeInTheDocument();
+  });
+});

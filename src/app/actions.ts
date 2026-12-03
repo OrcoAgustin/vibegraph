@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/supabase/server";
 import { upsertItem } from "@/lib/items";
 import { generateRecommendations } from "@/lib/recommend";
-import { tagUntaggedItems } from "@/lib/tags";
+import { resetEmptyTags, tagUntaggedItems } from "@/lib/tags";
 import { importRows } from "@/lib/import-rows";
 import type { ImportRow } from "@/lib/importers";
 import type { SearchResult } from "@/lib/types";
@@ -111,6 +111,12 @@ export async function ensureTags(): Promise<{ tagged: number; remaining: number;
   const res = await tagUntaggedItems(supabase, user.id);
   if (res.tagged > 0) revalidatePath("/red");
   return res;
+}
+
+/** Vuelve a poner en cola de análisis las obras que te gustan y quedaron sin rasgos ([]). */
+export async function retagEmpty(): Promise<{ reset: number }> {
+  const { supabase, user } = await requireUser();
+  return { reset: await resetEmptyTags(supabase, user.id) };
 }
 
 /** Importa un lote de filas de Letterboxd/Goodreads (el navegador manda de a 20). */

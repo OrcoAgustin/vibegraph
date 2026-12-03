@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/supabase/server";
 import { buildGraph, type GraphItem } from "@/lib/graph";
-import { RedGraph } from "@/components/RedGraph";
+import { RedDisc } from "@/components/RedDisc";
 import { TagRunner } from "@/components/TagRunner";
 import type { PathStep } from "@/lib/types";
 
@@ -11,7 +11,7 @@ type RecRow = { id: string; reason: string; path: PathStep[] | null; items: Grap
 export default async function RedPage() {
   const { supabase, user } = await requireUser();
 
-  const [{ data: likes }, { data: recs }] = await Promise.all([
+  const [{ data: likes }, { data: recs }, { data: profile }] = await Promise.all([
     supabase
       .from("user_items")
       .select("rating, items(id, title, subtitle, year, type, image_url, tags)")
@@ -26,10 +26,12 @@ export default async function RedPage() {
       .order("created_at", { ascending: false })
       .limit(60)
       .returns<RecRow[]>(),
+    supabase.from("profiles").select("username").eq("id", user.id).maybeSingle<{ username: string | null }>(),
   ]);
 
   const likeRows = (likes ?? []).filter((l) => l.items);
   const untagged = likeRows.filter((l) => l.items!.tags === null).length;
+  const empty = likeRows.filter((l) => Array.isArray(l.items!.tags) && l.items!.tags.length === 0).length;
   const graph = buildGraph({
     likes: likeRows.map((l) => ({ item: l.items!, rating: l.rating })),
     recs: (recs ?? []).filter((r) => r.items).map((r) => ({ id: r.id, item: r.items!, reason: r.reason, path: r.path })),
@@ -44,7 +46,7 @@ export default async function RedPage() {
         </p>
       </div>
 
-      <TagRunner untagged={untagged} />
+      <TagRunner untagged={untagged} empty={empty} />
 
       {likeRows.length === 0 ? (
         <p className="py-10 text-center text-neutral-500">
@@ -55,7 +57,7 @@ export default async function RedPage() {
           .
         </p>
       ) : (
-        <RedGraph graph={graph} />
+        <RedDisc graph={graph} me={profile?.username ?? undefined} />
       )}
     </div>
   );

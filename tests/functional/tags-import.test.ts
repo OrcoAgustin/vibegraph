@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { tagUntaggedItems, TAG_BATCH } from "@/lib/tags";
+import { resetEmptyTags, tagUntaggedItems, TAG_BATCH } from "@/lib/tags";
 import { importRows } from "@/lib/import-rows";
 import type { LlmCall } from "@/lib/recommend";
 import type { ImportRow } from "@/lib/importers";
@@ -77,6 +77,61 @@ describe("tagUntaggedItems", () => {
     const llm = vi.fn<LlmCall>();
     expect(await tagUntaggedItems(supabase, USER, { llm })).toEqual({ tagged: 0, remaining: 0 });
     expect(llm).not.toHaveBeenCalled();
+  });
+
+  it("entiende respuestas con markdown (**1.**, viñetas)", async () => {
+    const { supabase, db } = createFakeSupabase({
+      items: [mkItem("a", "Her"), mkItem("b", "Dune")],
+      user_items: ["a", "b"].map((id) => ({ user_id: USER, item_id: id, status: "gusta", rating: 5 })),
+    });
+    const llm: LlmCall = async () => ({ text: "**1.** soledad, romance\n- **2:** épico", stopReason: "end_turn", inputTokens: 1, outputTokens: 1 });
+    expect(await tagUntaggedItems(supabase, USER, { llm })).toEqual({ tagged: 2, remaining: 0 });
+    expect(db.items.find((i) => i.id === "b")?.tags).toEqual(["épico"]);
+  });
+
+  it("si la respuesta es ilegible no marca nada como [] y avisa", async () => {
+    const { supabase, db } = createFakeSupabase({
+      items: [mkItem("a", "Her")],
+      user_items: [{ user_id: USER, item_id: "a", status: "gusta", rating: 5 }],
+    });
+    const llm: LlmCall = async () => ({ text: "Lo siento, no puedo.", stopReason: "end_turn", inputTokens: 1, outputTokens: 1 });
+    const res = await tagUntaggedItems(supabase, USER, { llm });
+    expect(res.error).toMatch(/formato/);
+    expect(db.items.find((i) => i.id === "a")?.tags).toBeNull();
+  });
+
+  it("si la base no deja guardar (permisos), avisa en vez de dar por hecho", async () => {
+    const { supabase } = createFakeSupabase({
+      items: [mkItem("a", "Her")],
+      user_items: [{ user_id: USER, item_id: "a", status: "gusta", rating: 5 }],
+    });
+    // Simula RLS: el update no falla pero no cambia ninguna fila.
+    const real = supabase.from.bind(supabase);
+    const blocked = {
+      ...supabase,
+      from: (t: string) => {
+        const q = real(t);
+        if (t !== "items") return q;
+        const update = q.update.bind(q);
+        q.update = (p: Record<string, unknown>) => update(p).eq("id", "__ninguna__");
+        return q;
+      },
+    } as typeof supabase;
+    const llm: LlmCall = async () => ({ text: "1: soledad", stopReason: "end_turn", inputTokens: 1, outputTokens: 1 });
+    const res = await tagUntaggedItems(blocked, USER, { llm });
+    expect(res.error).toMatch(/etapa2/);
+    expect(res.remaining).toBe(1);
+  });
+
+  it("resetEmptyTags vuelve a poner en cola las obras tuyas que quedaron con []", async () => {
+    const { supabase, db } = createFakeSupabase({
+      items: [mkItem("a", "Her", []), mkItem("b", "Dune", ["épico"]), mkItem("c", "Ajena", [])],
+      user_items: ["a", "b"].map((id) => ({ user_id: USER, item_id: id, status: "gusta", rating: 5 })),
+    });
+    expect(await resetEmptyTags(supabase, USER)).toBe(1);
+    expect(db.items.find((i) => i.id === "a")?.tags).toBeNull();
+    expect(db.items.find((i) => i.id === "b")?.tags).toEqual(["épico"]);
+    expect(db.items.find((i) => i.id === "c")?.tags).toEqual([]);
   });
 });
 

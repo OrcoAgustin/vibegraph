@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { buildGraph, OTHER_TAG, type GraphItem } from "@/lib/graph";
+import { buildGraph, looseTag, type GraphItem } from "@/lib/graph";
 import { buildTagPrompt, parseTagLines } from "@/lib/tags";
-import { isNodeVisible } from "@/components/RedGraph";
+import { filterGraph } from "@/components/RedWheel";
 import type { ItemType } from "@/lib/types";
 
 const item = (id: string, title: string, tags: string[] | null, type: ItemType = "pelicula"): GraphItem => ({
@@ -34,10 +34,10 @@ describe("buildGraph", () => {
     expect(g.nodes.find((n) => n.id === "tag:angustia existencial")?.weight).toBe(2);
   });
 
-  it("las obras sin rasgos van a 'sin agrupar'", () => {
+  it("las obras sin rasgos se agrupan por tipo", () => {
     const g = buildGraph({ likes, recs: [] });
-    expect(g.nodes.find((n) => n.label === "Sin tags")?.clusters).toEqual([OTHER_TAG]);
-    expect(g.edges).toContainEqual(expect.objectContaining({ source: "like:5", target: `tag:${OTHER_TAG}` }));
+    expect(g.nodes.find((n) => n.label === "Sin tags")?.clusters).toEqual([looseTag("pelicula")]);
+    expect(g.edges).toContainEqual(expect.objectContaining({ source: "like:5", target: `tag:${looseTag("pelicula")}` }));
   });
 
   it("conecta la recomendación con los gustos de su camino, con el rasgo como etiqueta", () => {
@@ -96,24 +96,23 @@ describe("buildGraph", () => {
   it("respeta maxTags", () => {
     const many = Array.from({ length: 20 }, (_, i) => ({ item: item(String(i), `Obra ${i}`, [`tag${i}`]), rating: 4 }));
     const g = buildGraph({ likes: many, recs: [] }, { maxTags: 5 });
-    // 5 elegidos + "sin agrupar" (para los que quedaron afuera, porque con 15+ obras se exige 2+ apariciones)
+    // 5 elegidos + "películas sueltas" (los que quedaron afuera, porque con 15+ obras se exige 2+ apariciones)
     expect(g.nodes.filter((n) => n.kind === "tag").length).toBeLessThanOrEqual(6);
   });
 });
 
-describe("isNodeVisible", () => {
-  const all = new Set<ItemType>(["pelicula", "serie", "anime", "musica", "libro"]);
-  it("los clusters se ven siempre", () => {
-    expect(isNodeVisible({ kind: "tag", clusters: ["a"] }, new Set(), all, false)).toBe(true);
+describe("filterGraph (filtros por tipo de la rueda)", () => {
+  const g = buildGraph({
+    likes: [
+      { item: item("1", "Evangelion", ["a"], "anime"), rating: 5 },
+      { item: item("2", "Dune", ["a"], "libro"), rating: 5 },
+    ],
+    recs: [{ id: "r", item: item("9", "Arrival", [], "pelicula"), reason: "x", path: [{ desde: "Dune", rasgo: "y" }] }],
   });
-  it("una obra se ve solo si su cluster está abierto", () => {
-    const n = { kind: "like" as const, clusters: ["a"], itemType: "libro" as const };
-    expect(isNodeVisible(n, new Set(), all, false)).toBe(false);
-    expect(isNodeVisible(n, new Set(["a"]), all, false)).toBe(true);
-  });
-  it("el filtro por tipo gana incluso con todo abierto", () => {
-    const n = { kind: "like" as const, clusters: ["a"], itemType: "libro" as const };
-    expect(isNodeVisible(n, new Set(["a"]), new Set(["pelicula"]), true)).toBe(false);
+  it("saca las obras de los tipos apagados y sus aristas, pero deja los rasgos", () => {
+    const f = filterGraph(g, new Set(["anime", "pelicula"]));
+    expect(f.nodes.map((n) => n.label).sort()).toEqual(["Arrival", "Evangelion", "a"]);
+    expect(f.edges.every((e) => f.nodes.some((n) => n.id === e.source) && f.nodes.some((n) => n.id === e.target))).toBe(true);
   });
 });
 

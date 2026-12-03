@@ -38,8 +38,10 @@ export function buildTagPrompt(items: TagItem[], existingTags: string[]): string
 /** "1: a, b, c" → Map(1 → [a, b, c]). Ignora líneas que no siguen el formato. */
 export function parseTagLines(text: string): Map<number, string[]> {
   const out = new Map<number, string[]>();
-  for (const line of text.split(/\r?\n/)) {
-    const m = line.match(/^\s*(\d+)\s*[:.)-]\s*(.+)$/);
+  for (const raw of text.split(/\r?\n/)) {
+    // Tolera markdown que a veces agrega el modelo: "**1.**", "- 1:", "### 1)", `1: ...`.
+    const line = raw.replace(/\*\*|__|`/g, "").replace(/^\s*(?:[-*•>#]+\s*)+/, "");
+    const m = line.match(/^\s*(\d+)\s*[:.)\-–]\s*(.+)$/);
     if (!m) continue;
     const tags = m[2]
       .split(/[,;]/)
@@ -95,14 +97,53 @@ export async function tagUntaggedItems(
   }
 
   const parsed = parseTagLines(text);
+  if (parsed.size === 0) {
+    // Respuesta ilegible: no se guarda nada, así esas obras no quedan marcadas como "sin rasgos" para siempre.
+    console.error("[tags] No se pudo leer la respuesta del modelo:", text.slice(0, 300));
+    return { tagged: 0, remaining: pending.length, error: "El modelo respondió en un formato que no se pudo leer" };
+  }
+
   let tagged = 0;
+  let saved = 0;
   await Promise.all(
     batch.map(async (item, i) => {
       // Si el modelo salteó una obra, se le pone [] para no reintentarla para siempre.
       const tags = parsed.get(i + 1) ?? [];
-      const { error } = await supabase.from("items").update({ tags }).eq("id", item.id).is("tags", null);
-      if (!error && tags.length) tagged++;
+      // .select() devuelve las filas que cambiaron de verdad: si los permisos (RLS) bloquean el
+      // update, Supabase no tira error, solo no cambia nada.
+      const { data, error } = await supabase.from("items").update({ tags }).eq("id", item.id).is("tags", null).select("id");
+      if (error || !data?.length) return;
+      saved++;
+      if (tags.length) tagged++;
     }),
   );
-  return { tagged, remaining: Math.max(0, pending.length - batch.length) };
+  if (saved === 0) {
+    return {
+      tagged: 0,
+      remaining: pending.length,
+      error: "No se pudieron guardar los rasgos en la base (¿corriste supabase/etapa2.sql en Supabase?)",
+    };
+  }
+  return { tagged, remaining: Math.max(0, pending.length - saved) };
+}
+
+/**
+ * Vuelve a dejar "sin analizar" (tags = null) las obras que te gustan y quedaron con [],
+ * para que se taggeen de nuevo. Devuelve cuántas reseteó.
+ */
+export async function resetEmptyTags(supabase: SupabaseClient, userId: string): Promise<number> {
+  const { data } = await supabase
+    .from("user_items")
+    .select("items!inner(id, tags)")
+    .eq("user_id", userId)
+    .returns<{ items: { id: string; tags: string[] | null } | null }[]>();
+  const empty = (data ?? []).map((r) => r.items).filter((it) => it && Array.isArray(it.tags) && it.tags.length === 0);
+  let reset = 0;
+  await Promise.all(
+    empty.map(async (it) => {
+      const { data: rows, error } = await supabase.from("items").update({ tags: null }).eq("id", it!.id).select("id");
+      if (!error && rows?.length) reset++;
+    }),
+  );
+  return reset;
 }
